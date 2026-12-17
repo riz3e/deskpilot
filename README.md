@@ -92,3 +92,7 @@ on what that window received; `tests/fake_hud.py` answers the confirmations.
 
 Limits: one monitor is tested (the click ripple assumes the HUD's monitor);
 physical keyboard activity is not detected, only mouse movement.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
