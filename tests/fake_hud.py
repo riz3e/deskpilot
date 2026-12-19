@@ -2,6 +2,7 @@
 """Stand-in for the HUD in automated tests: answers confirmations from env.
 
 FAKE_HUD_GRANT / FAKE_HUD_DANGER: session | once | allow | deny | none (never answer)
+FAKE_HUD_DELAY=seconds: think that long before answering a confirmation.
 FAKE_HUD_RESUME=seconds: press Continue that long after a pause.
 Every command received is appended to FAKE_HUD_LOG.
 """
@@ -29,7 +30,8 @@ for line in sys.stdin:
     if msg["cmd"] == "confirm":
         answer = os.environ.get("FAKE_HUD_" + msg["kind"].upper(), "deny")
         if answer != "none":
-            emit(event="confirm", id=msg["id"], choice=answer)
+            delay = float(os.environ.get("FAKE_HUD_DELAY", "0"))
+            threading.Timer(delay, emit, kwargs={"event": "confirm", "id": msg["id"], "choice": answer}).start()
     elif msg["cmd"] == "state" and msg["state"] == "paused" and os.environ.get("FAKE_HUD_RESUME"):
         threading.Timer(float(os.environ["FAKE_HUD_RESUME"]), lambda: emit(event="resume")).start()
     elif msg["cmd"] == "quit":

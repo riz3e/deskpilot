@@ -80,6 +80,7 @@ class Client:
             "FAKE_HUD_LOG": self.hud_log,
             "FAKE_HUD_GRANT": "session", "FAKE_HUD_DANGER": "deny",
             "DESKPILOT_CONFIRM_TIMEOUT": "3", "DESKPILOT_PAUSE_WAIT": "3", "DESKPILOT_STOP_COOLDOWN": "1.5",
+            "DESKPILOT_GRACE": "0.3",
             "XDG_STATE_HOME": tempfile.mkdtemp(prefix="dp-state-"),
         })
         full.update(env)
@@ -150,6 +151,7 @@ class EndToEnd(unittest.TestCase):
         time.sleep(0.4)  # let the tiling animation finish
         win = next(w for w in hypr.windows() if w["class"] == TARGET_CLASS)
         cls.address = win["address"]
+        cls.window = win
         cls.spots = {}
         for name, (x, y, w, h) in layout["widgets"].items():
             cls.spots[name] = (win["x"] + x + w // 2, win["y"] + y + h // 2)
@@ -384,6 +386,7 @@ class EndToEnd(unittest.TestCase):
         self.expect_none(lambda e: e["e"] == "press", mark)
 
         # the user grabs the mouse: the agent pauses and must look again
+        time.sleep(0.5)  # past the grace period that follows the dialog above
         self.click_pad(c)
         mouse = VirtualPointer()
         mouse.nudge(70, 40)
@@ -440,6 +443,77 @@ class EndToEnd(unittest.TestCase):
         other.close()
         time.sleep(0.3)
         self.assertEqual(escape_binds(), [], "a server that exits must clean up its Escape bind")
+
+    def test_065_reaching_for_the_dialog_is_not_a_takeover(self):
+        """Regression: the user moves the mouse to press Allow; the confirmed action must still run."""
+        c = self.client(FAKE_HUD_DANGER="allow", FAKE_HUD_DELAY="1.0", DESKPILOT_GRACE="1.0")
+        self.click_pad(c)  # grants the session (the grant is delayed too)
+        time.sleep(1.2)
+
+        def move_mouse(dx, dy):
+            mouse = VirtualPointer()
+            mouse.nudge(dx, dy)
+            mouse.close()
+
+        result = {}
+        mark = self.events.mark()
+        worker = threading.Thread(target=lambda: result.update(r=self.click_pad(c, destructive=True)))
+        worker.start()
+        time.sleep(0.4)
+        move_mouse(90, 60)   # on the way to the Allow button, while the dialog is up
+        worker.join(8)
+        error, text, _ = result["r"]
+        self.assertFalse(error, text)
+        self.expect(lambda e: e["e"] == "press", mark)
+        move_mouse(-60, 40)  # the hand leaves the button right after the click
+        time.sleep(0.4)
+        self.assertEqual(c.ok("status")["control"], "active", "moving away from the dialog must not pause")
+
+        time.sleep(1.0)      # grace over: a real takeover still pauses
+        move_mouse(70, 30)
+        time.sleep(0.5)
+        self.assertEqual(c.ok("status")["control"], "paused")
+        c.ok("stop")
+
+    def test_066_cursor_glides_instead_of_jumping(self):
+        """The cursor travels through the points between start and target, never backwards."""
+        c = self.client(FAKE_HUD_GRANT="once")
+        x, y = self.spots["pad"]
+        lay = hypr.layout()
+        # start inside the test window: hovering another window would move focus and the layout
+        win = self.window
+        start = (win["x"] + 30, win["y"] + win["height"] - 40)
+        mouse = VirtualPointer()
+        mouse.move_abs(start[0] - lay["x"], start[1] - lay["y"], lay["width"], lay["height"])
+        mouse.close()
+        time.sleep(0.2)
+        total = ((x - start[0]) ** 2 + (y - start[1]) ** 2) ** 0.5
+        seen, done = [], threading.Event()
+
+        def sample():
+            while not done.is_set():
+                seen.append(hypr.cursor())
+                time.sleep(0.004)
+
+        sampler = threading.Thread(target=sample)
+        sampler.start()
+        mark = self.events.mark()
+        error, text, _ = c.call("click", x=x, y=y, intent="тест: плавное движение")
+        done.set()
+        sampler.join()
+        self.assertFalse(error, text)
+        self.expect(lambda e: e["e"] == "press", mark)
+        self.assertEqual(hypr.cursor(), (x, y), "the glide must end exactly on the target")
+
+        progress = [((px - start[0]) * (x - start[0]) + (py - start[1]) * (y - start[1])) / total for px, py in seen]
+        between = sorted(set(round(p) for p in progress if 5 < p < total - 5))
+        self.assertGreaterEqual(len(between), 12, f"expected a glide, saw only {len(between)} points on the way")
+        self.assertLess(max(b - a for a, b in zip([0] + between, between + [total])), total * 0.25,
+                        "the cursor jumped over a quarter of the way in one step")
+        for (px, py), along in zip(seen, progress):
+            off_line = abs((px - start[0]) * (y - start[1]) - (py - start[1]) * (x - start[0])) / total
+            self.assertLess(off_line, 4, "the cursor left the straight line to the target")
+        self.assertEqual(progress, sorted(progress), "the cursor went backwards")
 
     def test_07_allowed_shortcut_reaches_the_right_bind(self):
         """super+q, once the user allows it, closes the focused window and nothing else."""

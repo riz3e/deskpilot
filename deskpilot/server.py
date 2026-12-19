@@ -45,7 +45,13 @@ GRANT_MINUTES = int(os.environ.get("DESKPILOT_GRANT_MINUTES", "15"))
 CONFIRM_TIMEOUT = float(os.environ.get("DESKPILOT_CONFIRM_TIMEOUT", "45"))
 PAUSE_WAIT = float(os.environ.get("DESKPILOT_PAUSE_WAIT", "40"))
 STOP_COOLDOWN = float(os.environ.get("DESKPILOT_STOP_COOLDOWN", "20"))
+# After the user answers a dialog their hand is still on the mouse: for this long
+# its movement is not treated as taking control back.
+GRACE = float(os.environ.get("DESKPILOT_GRACE", "2.5"))
 DEADBAND_PX = 4
+# The cursor glides to its target instead of jumping, so the user can follow it.
+SMOOTH = os.environ.get("DESKPILOT_SMOOTH", "1") != "0"
+GLIDE_FRAME = 0.008  # seconds between pointer positions, about 120 per second
 DOUBLE_ESCAPE_SECONDS = 0.7
 
 
@@ -161,6 +167,8 @@ class Session:
         self.own_escape_until = 0.0
         self.pill_edge = "bottom"
         self.keyboard_ready = -1e9
+        self.confirming = False
+        self.grace_until = 0.0
         self.hud = Hud(self._hud_event)
         self.watcher: threading.Thread | None = None
 
@@ -322,11 +330,14 @@ class Session:
 
     def _check_takeover(self) -> bool:
         """Pause when the physical mouse moved since the agent's last action."""
-        if self.expected_cursor is None:
-            return False
+        if self.expected_cursor is None or self.confirming:
+            return False  # nothing to compare with, or the user is reaching for our own dialog
         try:
             x, y = hypr.cursor()
         except hypr.HyprError:
+            return False
+        if time.monotonic() < self.grace_until:
+            self.expected_cursor = (x, y)  # the hand is leaving the dialog button: follow it
             return False
         ex, ey = self.expected_cursor
         if abs(x - ex) <= DEADBAND_PX and abs(y - ey) <= DEADBAND_PX:
@@ -349,6 +360,16 @@ class Session:
 
     # -- confirmation --------------------------------------------------------
     def _confirm(self, kind: str, title: str, intent: str, detail: str, reason: str) -> str:
+        with self.lock:
+            self.confirming = True
+        try:
+            return self._ask(kind, title, intent, detail, reason)
+        finally:
+            with self.lock:
+                self.confirming = False
+                self.grace_until = time.monotonic() + GRACE
+
+    def _ask(self, kind: str, title: str, intent: str, detail: str, reason: str) -> str:
         self.confirm_seq += 1
         confirm_id = self.confirm_seq
         seq = self.stop_seq
@@ -731,11 +752,33 @@ class Tools:
                         time.sleep(0.3)
                         return
 
-    def _move(self, x: float, y: float, lay: dict, step: bool = False) -> None:
-        """step=True is a plain intermediate move of a drag; otherwise force real motion."""
+    def _move(self, x: float, y: float, lay: dict, seq: int | None = None, slow: bool = False) -> None:
+        """Glide the cursor to (x, y), easing in and out. slow is for drags, which apps must be able to follow."""
         pointer = self.s.get_pointer()
-        move = pointer.move_abs if step else pointer.move_to
-        move(x - lay["x"], y - lay["y"], lay["width"], lay["height"])
+        width, height = lay["width"], lay["height"]
+        tx, ty = x - lay["x"], y - lay["y"]
+        if SMOOTH:
+            try:
+                cx, cy = hypr.cursor()
+            except hypr.HyprError:
+                cx = cy = None
+            if cx is not None:
+                cx, cy = cx - lay["x"], cy - lay["y"]
+                distance = math.hypot(tx - cx, ty - cy)
+                if distance > 3:
+                    duration = min(0.45, 0.10 + distance / 3000)
+                    if slow:
+                        duration = max(duration, 0.30)
+                    steps = max(2, int(duration / GLIDE_FRAME))
+                    for index in range(1, steps):
+                        if seq is not None:
+                            self.s.check(seq)
+                        t = index / steps
+                        eased = t * t * (3 - 2 * t)
+                        pointer.move_abs(cx + (tx - cx) * eased, cy + (ty - cy) * eased, width, height)
+                        time.sleep(duration / steps)
+        # the last hop always produces motion, even when the cursor was already there
+        pointer.move_to(tx, ty, width, height)
 
     def _act(self, intent: str, body) -> None:
         """Run body(seq) as one guarded action; reconnect the pointer once if needed."""
@@ -789,7 +832,7 @@ class Tools:
 
         def body(seq: int) -> None:
             self._dodge_pill(x, y)
-            self._move(x, y, lay)
+            self._move(x, y, lay, seq)
             time.sleep(0.08)
             self.s.check(seq)
             if count == 0:
@@ -829,18 +872,13 @@ class Tools:
             self._dodge_pill(x0, y0)
             self._dodge_pill(x1, y1)
             pointer = self.s.get_pointer()
-            self._move(x0, y0, lay)
+            self._move(x0, y0, lay, seq)
             time.sleep(0.08)
             self.s.check(seq)
             pointer.button("left", True)
             try:
                 time.sleep(0.08)
-                steps = 14
-                for step in range(1, steps + 1):
-                    self.s.check(seq)
-                    t = step / steps
-                    self._move(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, lay, step=True)
-                    time.sleep(0.018)
+                self._move(x1, y1, lay, seq, slow=True)
                 time.sleep(0.08)
             finally:
                 pointer.button("left", False)
@@ -864,7 +902,7 @@ class Tools:
 
         def body(seq: int) -> None:
             self._dodge_pill(x, y)
-            self._move(x, y, lay)
+            self._move(x, y, lay, seq)
             time.sleep(0.06)
             self.s.check(seq)
             self.s.get_pointer().scroll(amount, horizontal)

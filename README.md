@@ -36,6 +36,9 @@ Tools: `observe`, `click`, `drag`, `scroll`, `type_text`, `press_keys`,
 `focus_window`, `status`, `stop`. Coordinates are layout pixels, and the
 `observe` image has one pixel per coordinate.
 
+The cursor glides to its target (eased, 0.1 to 0.45 s depending on distance)
+so you can follow what the agent does; `DESKPILOT_SMOOTH=0` makes it jump.
+
 ## What the user controls
 
 | Situation | What happens |
@@ -43,6 +46,7 @@ Tools: `observe`, `click`, `drag`, `scroll`, `type_text`, `press_keys`,
 | First action that changes anything | Dialog: allow for 15 min, allow this one action, or deny. Shows the agent's stated intent and the exact action. No answer in 45 s is a denial. |
 | Risky action during a session | Separate confirmation. Forced for shortcuts bound in Hyprland to close, kill, lock or power actions, for alt+F4, ctrl+w, ctrl+q, shift+Delete and the like, for Enter typed into a terminal, and for anything the agent marks `destructive`. |
 | User moves the mouse | Agent pauses. Continue on the pill resumes; the agent's next action is refused once so it looks at the screen again. |
+| User reaches for a dialog button | Not a takeover: mouse movement is ignored while a dialog is up and for 2.5 s after the answer. |
 | Stop on the pill, or Escape twice | Control ends, held buttons are released, the agent is refused for 20 s without being able to show a dialog. |
 | HUD cannot start or dies | Actions are refused. |
 | Second agent session | Refused while another one holds control. |
@@ -55,7 +59,7 @@ shell commands can do the same damage without it.
 
 Settings (environment): `DESKPILOT_GRANT_MINUTES` (15),
 `DESKPILOT_CONFIRM_TIMEOUT` (45), `DESKPILOT_PAUSE_WAIT` (40),
-`DESKPILOT_STOP_COOLDOWN` (20).
+`DESKPILOT_STOP_COOLDOWN` (20), `DESKPILOT_GRACE` (2.5).
 
 ## What it changes in Hyprland, at runtime only
 
